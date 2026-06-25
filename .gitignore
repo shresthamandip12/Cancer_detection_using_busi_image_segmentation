@@ -40,6 +40,10 @@ env/
 **/results*/
 **/result_*/
 
+# Keep the proposed-model results in Git
+!**/result__our_model_custom_boundary_entropy/
+!**/result__our_model_custom_boundary_entropy/**
+
 # Training logs
 logs/
 runs/

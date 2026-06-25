@@ -1,0 +1,6 @@
+{
+  "temperature": 1.3802087306976318,
+  "val_bce_before": 0.13601072132587433,
+  "val_bce_after": 0.12478256970643997,
+  "loaded_from_file": false
+}

@@ -1,0 +1,22 @@
+{
+  "total_cases": 117,
+  "avg_dice": 0.7603060567371474,
+  "avg_iou": 0.6928282722507234,
+  "avg_acc": 0.9613809595352564,
+  "avg_brier": 0.030048595810543872,
+  "hd95": 27.785922165074446,
+  "assd": 8.99268524219785,
+  "ece": 0.0241807020834101,
+  "mce": 0.30369752645492554,
+  "fg_ece": 0.1431133971533723,
+  "fg_mce": 0.30369752645492554,
+  "fullrange_fg_ece": 0.0241807020834101,
+  "fullrange_fg_mce": 0.30369752645492554,
+  "best_cases_count": 94,
+  "mild_cases_count": 8,
+  "worst_cases_count": 15,
+  "dice_zero_cases": 0,
+  "empty_cases": 20,
+  "false_positive_empty_cases": 5,
+  "postprocess_min_size": 10
+}
