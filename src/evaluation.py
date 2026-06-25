@@ -42,6 +42,18 @@ def brier_score(prob, target):
 
 
 def compute_predicted_class_ece(prob, target, n_bins=10):
+    """
+    Predicted-class calibration for binary segmentation.
+
+    For each pixel:
+    - predicted class = 1 if prob >= 0.5 else 0
+    - confidence = prob if predicted foreground else 1 - prob
+    - correctness = whether predicted class matches target
+
+    Important:
+    This confidence is max(prob, 1-prob), so populated bins will
+    naturally start from 0.5, not 0.0.
+    """
     prob = prob.flatten().astype(np.float32)
     target = target.flatten().astype(np.float32)
 
@@ -91,6 +103,10 @@ def compute_predicted_class_ece(prob, target, n_bins=10):
 
 
 def compute_foreground_ece(prob, target, n_bins=10):
+    """
+    Foreground-only calibration:
+    use only pixels predicted as foreground (prob >= 0.5).
+    """
     prob = prob.flatten().astype(np.float32)
     target = target.flatten().astype(np.float32)
 
@@ -130,6 +146,59 @@ def compute_foreground_ece(prob, target, n_bins=10):
 
         bin_prob = fg_prob[mask]
         bin_target = fg_target[mask]
+
+        acc = bin_target.mean()
+        conf = bin_prob.mean()
+        frac = mask.sum() / max(total, 1)
+
+        gap = abs(acc - conf)
+        ece += frac * gap
+        mce = max(mce, gap)
+
+        bin_accs.append(acc)
+        bin_confs.append(conf)
+        bin_counts.append(mask.sum())
+
+    return ece, mce, np.array(bin_accs), np.array(bin_confs), np.array(bin_counts)
+
+
+def compute_foreground_probability_calibration(prob, target, n_bins=10):
+    """
+    Full-range foreground probability calibration over [0, 1].
+
+    This uses raw foreground probability directly, not predicted-class confidence.
+    So this plot can meaningfully occupy bins below 0.5 as well.
+    """
+    prob = prob.flatten().astype(np.float32)
+    target = target.flatten().astype(np.float32)
+
+    bin_edges = np.linspace(0.0, 1.0, n_bins + 1)
+    ece = 0.0
+    mce = 0.0
+
+    bin_accs = []
+    bin_confs = []
+    bin_counts = []
+
+    total = len(prob)
+
+    for i in range(n_bins):
+        left = bin_edges[i]
+        right = bin_edges[i + 1]
+
+        if i == n_bins - 1:
+            mask = (prob >= left) & (prob <= right)
+        else:
+            mask = (prob >= left) & (prob < right)
+
+        if mask.sum() == 0:
+            bin_accs.append(0.0)
+            bin_confs.append(0.0)
+            bin_counts.append(0)
+            continue
+
+        bin_prob = prob[mask]
+        bin_target = target[mask]
 
         acc = bin_target.mean()
         conf = bin_prob.mean()
@@ -237,7 +306,7 @@ def plot_reliability_diagram(prob, target, save_path=None, title="Predicted-Clas
         save_path=save_path,
     )
 
-    return ece, mce
+    return ece, mce, bin_accs, bin_confs, bin_counts
 
 
 def plot_foreground_reliability_diagram(prob, target, save_path=None, title="Foreground Reliability Diagram"):
@@ -257,7 +326,32 @@ def plot_foreground_reliability_diagram(prob, target, save_path=None, title="For
         save_path=save_path,
     )
 
-    return ece, mce
+    return ece, mce, bin_accs, bin_confs, bin_counts
+
+
+def plot_fullrange_foreground_probability_reliability(
+    prob,
+    target,
+    save_path=None,
+    title="Full-Range Foreground Probability Reliability Diagram",
+):
+    ece, mce, bin_accs, bin_confs, bin_counts = compute_foreground_probability_calibration(
+        prob, target, n_bins=10
+    )
+
+    _save_publication_reliability_plot(
+        bin_accs=bin_accs,
+        bin_confs=bin_confs,
+        bin_counts=bin_counts,
+        ece=ece,
+        mce=mce,
+        xlabel="Foreground probability",
+        ylabel="Observed foreground frequency",
+        title=title,
+        save_path=save_path,
+    )
+
+    return ece, mce, bin_accs, bin_confs, bin_counts
 
 
 def plot_calibration_gap_diagram(bin_accs, bin_confs, bin_counts, save_path=None, title="Calibration Gap Diagram"):
@@ -274,6 +368,92 @@ def plot_calibration_gap_diagram(bin_accs, bin_confs, bin_counts, save_path=None
     plt.xlim(0, 1)
     plt.ylim(0, max(gaps[non_empty]) * 1.15 if np.any(non_empty) else 1)
     plt.grid(True, axis="y", alpha=0.3)
+    plt.tight_layout()
+
+    if save_path is not None:
+        plt.savefig(save_path, dpi=500, bbox_inches="tight")
+    plt.close()
+
+
+def plot_actual_vs_predicted_curve(
+    bin_accs,
+    bin_confs,
+    bin_counts,
+    save_path=None,
+    title="Actual vs Predicted Confidence Curve",
+):
+    bin_edges = np.linspace(0.0, 1.0, len(bin_accs) + 1)
+    bin_centers = (bin_edges[:-1] + bin_edges[1:]) / 2.0
+    non_empty = bin_counts > 0
+
+    plt.figure(figsize=(8, 6))
+
+    plt.plot(
+        bin_centers[non_empty],
+        bin_confs[non_empty],
+        marker="s",
+        linewidth=2,
+        label="Predicted Confidence",
+    )
+
+    plt.plot(
+        bin_centers[non_empty],
+        bin_accs[non_empty],
+        marker="o",
+        linewidth=2,
+        label="Actual Accuracy",
+    )
+
+    plt.xlabel("Confidence Bin", fontsize=12)
+    plt.ylabel("Value", fontsize=12)
+    plt.title(title, fontsize=14)
+    plt.xlim(0, 1)
+    plt.ylim(0, 1)
+    plt.grid(True, alpha=0.3)
+    plt.legend(fontsize=10)
+    plt.tight_layout()
+
+    if save_path is not None:
+        plt.savefig(save_path, dpi=500, bbox_inches="tight")
+    plt.close()
+
+
+def plot_foreground_actual_vs_predicted_curve(
+    bin_accs,
+    bin_confs,
+    bin_counts,
+    save_path=None,
+    title="Foreground Actual vs Predicted Confidence Curve",
+):
+    bin_edges = np.linspace(0.0, 1.0, len(bin_accs) + 1)
+    bin_centers = (bin_edges[:-1] + bin_edges[1:]) / 2.0
+    non_empty = bin_counts > 0
+
+    plt.figure(figsize=(8, 6))
+
+    plt.plot(
+        bin_centers[non_empty],
+        bin_confs[non_empty],
+        marker="s",
+        linewidth=2,
+        label="Predicted Foreground Confidence",
+    )
+
+    plt.plot(
+        bin_centers[non_empty],
+        bin_accs[non_empty],
+        marker="o",
+        linewidth=2,
+        label="Actual Foreground Accuracy",
+    )
+
+    plt.xlabel("Confidence Bin", fontsize=12)
+    plt.ylabel("Value", fontsize=12)
+    plt.title(title, fontsize=14)
+    plt.xlim(0, 1)
+    plt.ylim(0, 1)
+    plt.grid(True, alpha=0.3)
+    plt.legend(fontsize=10)
     plt.tight_layout()
 
     if save_path is not None:
@@ -422,7 +602,9 @@ def visualize_prediction(
     plt.tight_layout()
 
     if save_path is not None:
-        os.makedirs(os.path.dirname(save_path), exist_ok=True)
+        save_dir = os.path.dirname(save_path)
+        if save_dir:
+            os.makedirs(save_dir, exist_ok=True)
         plt.savefig(save_path, dpi=400, bbox_inches="tight")
 
     plt.close()
@@ -432,6 +614,7 @@ def save_case_metrics_csv(sample_results, csv_path, total_cases):
     os.makedirs(os.path.dirname(csv_path), exist_ok=True)
 
     fieldnames = [
+        "sample_index",
         "case_id",
         "case_percentage",
         "raw_dice",
@@ -457,6 +640,9 @@ def save_case_metrics_csv(sample_results, csv_path, total_cases):
         "lesion_area_percentage",
         "group_post",
         "group_raw",
+        "pred_area_pixels",
+        "gt_empty",
+        "false_positive_flag",
     ]
 
     with open(csv_path, "w", newline="") as f:
@@ -467,6 +653,7 @@ def save_case_metrics_csv(sample_results, csv_path, total_cases):
             case_percentage = (idx / total_cases) * 100.0
 
             writer.writerow({
+                "sample_index": case["sample_index"],
                 "case_id": case["case_id"],
                 "case_percentage": f"{case_percentage:.2f}",
                 "raw_dice": f"{case['raw_dice']:.6f}",
@@ -492,6 +679,9 @@ def save_case_metrics_csv(sample_results, csv_path, total_cases):
                 "lesion_area_percentage": f"{case['lesion_area_percentage']:.6f}",
                 "group_post": case["group"],
                 "group_raw": case["group_raw"],
+                "pred_area_pixels": int(case["pred_area_pixels"]),
+                "gt_empty": int(case["gt_empty"]),
+                "false_positive_flag": int(case["false_positive_flag"]),
             })
 
 
@@ -584,6 +774,25 @@ def save_overall_summary_json(metrics_dict, save_path):
         json.dump(metrics_dict, f, indent=4)
 
 
+def save_hard_case_metadata(sample_results, save_path):
+    hard_meta = {}
+
+    for case in sample_results:
+        hard_meta[str(case["sample_index"])] = {
+            "dice": float(case["dice"]),
+            "raw_dice": float(case["raw_dice"]),
+            "lesion_area_percentage": float(case["lesion_area_percentage"]),
+            "lesion_area_pixels": int(case["lesion_area_pixels"]),
+            "pred_area_pixels": int(case["pred_area_pixels"]),
+            "gt_empty": bool(case["gt_empty"]),
+            "false_positive_flag": bool(case["false_positive_flag"]),
+        }
+
+    os.makedirs(os.path.dirname(save_path), exist_ok=True)
+    with open(save_path, "w") as f:
+        json.dump(hard_meta, f, indent=4)
+
+
 def assign_case_group(dice_value):
     if dice_value < 0.30:
         return "worst_cases"
@@ -603,6 +812,8 @@ def evaluate_dataset(
     save_dir="results",
     show_cases=True,
     min_size=10,
+    save_case_images=True,
+    hard_metadata_path=None,
 ):
     os.makedirs(save_dir, exist_ok=True)
 
@@ -646,6 +857,7 @@ def evaluate_dataset(
 
             for i in range(images_np.shape[0]):
                 case_counter += 1
+                sample_index = len(sample_results)
 
                 result = evaluate_sample(
                     prob_map=probs_np[i, 0],
@@ -656,11 +868,15 @@ def evaluate_dataset(
 
                 lesion_area_pixels = int(masks_np[i, 0].sum())
                 lesion_area_percentage = float(masks_np[i, 0].mean() * 100.0)
+                pred_area_pixels = int(result["pred"].sum())
+                gt_empty = lesion_area_pixels == 0
+                false_positive_flag = bool(gt_empty and pred_area_pixels > 0)
 
                 group_name = assign_case_group(result["dice"])
                 group_raw = assign_case_group(result["raw_dice"])
 
                 case_data = {
+                    "sample_index": sample_index,
                     "case_id": case_counter,
                     "image": images_np[i, 0],
                     "gt": masks_np[i, 0],
@@ -675,6 +891,9 @@ def evaluate_dataset(
                     "mean_mutual_info": float(mi_np[i, 0].mean()),
                     "lesion_area_pixels": lesion_area_pixels,
                     "lesion_area_percentage": lesion_area_percentage,
+                    "pred_area_pixels": pred_area_pixels,
+                    "gt_empty": gt_empty,
+                    "false_positive_flag": false_positive_flag,
                     "raw_dice": result["raw_dice"],
                     "raw_iou": result["raw_iou"],
                     "raw_acc": result["raw_acc"],
@@ -700,47 +919,48 @@ def evaluate_dataset(
                 all_probs.append(probs_np[i, 0].flatten())
                 all_targets.append(masks_np[i, 0].flatten())
 
-                title_suffix = (
-                    f"Postprocessed Prediction\n"
-                    f"Dice={result['dice']:.3f} | IoU={result['iou']:.3f}"
-                )
+                if save_case_images:
+                    title_suffix = (
+                        f"Postprocessed Prediction\n"
+                        f"Dice={result['dice']:.3f} | IoU={result['iou']:.3f}"
+                    )
 
-                all_case_path = os.path.join(
-                    all_cases_dir,
-                    f"case_{case_counter:03d}_dice_{result['dice']:.3f}.png"
-                )
+                    all_case_path = os.path.join(
+                        all_cases_dir,
+                        f"case_{case_counter:03d}_dice_{result['dice']:.3f}.png"
+                    )
 
-                grouped_case_path = os.path.join(
-                    save_dir,
-                    group_name,
-                    f"case_{case_counter:03d}_dice_{result['dice']:.3f}.png"
-                )
+                    grouped_case_path = os.path.join(
+                        save_dir,
+                        group_name,
+                        f"case_{case_counter:03d}_dice_{result['dice']:.3f}.png"
+                    )
 
-                visualize_prediction(
-                    case_data["image"],
-                    case_data["gt"],
-                    case_data["prob"],
-                    case_data["raw_pred"],
-                    case_data["pred"],
-                    var_map=case_data["var"],
-                    entropy_map=case_data["entropy"],
-                    mutual_info_map=case_data["mutual_info"],
-                    title_suffix=title_suffix,
-                    save_path=all_case_path,
-                )
+                    visualize_prediction(
+                        case_data["image"],
+                        case_data["gt"],
+                        case_data["prob"],
+                        case_data["raw_pred"],
+                        case_data["pred"],
+                        var_map=case_data["var"],
+                        entropy_map=case_data["entropy"],
+                        mutual_info_map=case_data["mutual_info"],
+                        title_suffix=title_suffix,
+                        save_path=all_case_path,
+                    )
 
-                visualize_prediction(
-                    case_data["image"],
-                    case_data["gt"],
-                    case_data["prob"],
-                    case_data["raw_pred"],
-                    case_data["pred"],
-                    var_map=case_data["var"],
-                    entropy_map=case_data["entropy"],
-                    mutual_info_map=case_data["mutual_info"],
-                    title_suffix=title_suffix,
-                    save_path=grouped_case_path,
-                )
+                    visualize_prediction(
+                        case_data["image"],
+                        case_data["gt"],
+                        case_data["prob"],
+                        case_data["raw_pred"],
+                        case_data["pred"],
+                        var_map=case_data["var"],
+                        entropy_map=case_data["entropy"],
+                        mutual_info_map=case_data["mutual_info"],
+                        title_suffix=title_suffix,
+                        save_path=grouped_case_path,
+                    )
 
     all_probs = np.concatenate(all_probs)
     all_targets = np.concatenate(all_targets)
@@ -756,6 +976,10 @@ def evaluate_dataset(
         all_probs, all_targets, n_bins=10
     )
     overall_fg_ece, overall_fg_mce, fg_bin_accs, fg_bin_confs, fg_bin_counts = compute_foreground_ece(
+        all_probs, all_targets, n_bins=10
+    )
+
+    full_fg_ece, full_fg_mce, full_fg_bin_accs, full_fg_bin_confs, full_fg_bin_counts = compute_foreground_probability_calibration(
         all_probs, all_targets, n_bins=10
     )
 
@@ -783,6 +1007,8 @@ def evaluate_dataset(
     print(f"Overall MCE          : {overall_mce:.4f}")
     print(f"Overall FG-ECE       : {overall_fg_ece:.4f}")
     print(f"Overall FG-MCE       : {overall_fg_mce:.4f}")
+    print(f"Full-Range FG-ECE    : {full_fg_ece:.4f}")
+    print(f"Full-Range FG-MCE    : {full_fg_mce:.4f}")
 
     print("\n========== CASE GROUP COUNTS (POSTPROCESSED DICE) ==========")
     print(f"Worst Cases : {num_worst} ({pct_worst:.2f}%)")
@@ -791,8 +1017,15 @@ def evaluate_dataset(
 
     reliability_path = os.path.join(save_dir, "reliability_diagram.png")
     fg_reliability_path = os.path.join(save_dir, "foreground_reliability_diagram.png")
+    full_fg_reliability_path = os.path.join(save_dir, "fullrange_foreground_probability_reliability.png")
+
     gap_path = os.path.join(save_dir, "reliability_gap_diagram.png")
     fg_gap_path = os.path.join(save_dir, "foreground_reliability_gap_diagram.png")
+    full_fg_gap_path = os.path.join(save_dir, "fullrange_foreground_probability_gap_diagram.png")
+
+    actual_vs_pred_path = os.path.join(save_dir, "actual_vs_predicted_curve.png")
+    fg_actual_vs_pred_path = os.path.join(save_dir, "foreground_actual_vs_predicted_curve.png")
+    full_fg_actual_vs_pred_path = os.path.join(save_dir, "fullrange_foreground_actual_vs_predicted_curve.png")
 
     plot_reliability_diagram(
         all_probs,
@@ -806,6 +1039,13 @@ def evaluate_dataset(
         all_targets,
         save_path=fg_reliability_path,
         title="Foreground Reliability Diagram",
+    )
+
+    plot_fullrange_foreground_probability_reliability(
+        all_probs,
+        all_targets,
+        save_path=full_fg_reliability_path,
+        title="Full-Range Foreground Probability Reliability Diagram",
     )
 
     plot_calibration_gap_diagram(
@@ -822,6 +1062,38 @@ def evaluate_dataset(
         fg_bin_counts,
         save_path=fg_gap_path,
         title="Foreground Calibration Gap Diagram",
+    )
+
+    plot_calibration_gap_diagram(
+        full_fg_bin_accs,
+        full_fg_bin_confs,
+        full_fg_bin_counts,
+        save_path=full_fg_gap_path,
+        title="Full-Range Foreground Probability Calibration Gap Diagram",
+    )
+
+    plot_actual_vs_predicted_curve(
+        bin_accs,
+        bin_confs,
+        bin_counts,
+        save_path=actual_vs_pred_path,
+        title="Actual vs Predicted Confidence Curve",
+    )
+
+    plot_foreground_actual_vs_predicted_curve(
+        fg_bin_accs,
+        fg_bin_confs,
+        fg_bin_counts,
+        save_path=fg_actual_vs_pred_path,
+        title="Foreground Actual vs Predicted Confidence Curve",
+    )
+
+    plot_foreground_actual_vs_predicted_curve(
+        full_fg_bin_accs,
+        full_fg_bin_confs,
+        full_fg_bin_counts,
+        save_path=full_fg_actual_vs_pred_path,
+        title="Full-Range Foreground Actual vs Predicted Curve",
     )
 
     csv_path = os.path.join(save_dir, "case_metrics.csv")
@@ -844,6 +1116,8 @@ def evaluate_dataset(
             "overall_mce": float(overall_mce),
             "overall_fg_ece": float(overall_fg_ece),
             "overall_fg_mce": float(overall_fg_mce),
+            "fullrange_fg_ece": float(full_fg_ece),
+            "fullrange_fg_mce": float(full_fg_mce),
             "worst_cases_count": int(num_worst),
             "mild_cases_count": int(num_mild),
             "best_cases_count": int(num_best),
@@ -855,14 +1129,25 @@ def evaluate_dataset(
         overall_summary_path,
     )
 
+    if hard_metadata_path is not None:
+        save_hard_case_metadata(sample_results, hard_metadata_path)
+        print(f"Saved hard-case metadata to         : {hard_metadata_path}")
+
     print(f"\nSaved case metrics CSV to           : {csv_path}")
     print(f"Saved group summary CSV to          : {group_csv_path}")
     print(f"Saved overall summary to            : {overall_summary_path}")
     print(f"Saved reliability diagram to        : {reliability_path}")
     print(f"Saved foreground reliability to     : {fg_reliability_path}")
+    print(f"Saved full-range fg reliability to  : {full_fg_reliability_path}")
     print(f"Saved reliability gap diagram to    : {gap_path}")
     print(f"Saved foreground gap diagram to     : {fg_gap_path}")
-    print(f"Saved all case images to            : {all_cases_dir}")
+    print(f"Saved full-range fg gap diagram to  : {full_fg_gap_path}")
+    print(f"Saved actual vs predicted curve to  : {actual_vs_pred_path}")
+    print(f"Saved fg actual vs predicted curve  : {fg_actual_vs_pred_path}")
+    print(f"Saved full-range fg act-vs-pred to  : {full_fg_actual_vs_pred_path}")
+
+    if save_case_images:
+        print(f"Saved all case images to            : {all_cases_dir}")
 
     if show_cases and len(sample_results_post) > 0:
         print("\n========== TOP 5 WORST BY POSTPROCESSED DICE ==========")
@@ -918,6 +1203,8 @@ def evaluate_dataset(
         "mce": overall_mce,
         "fg_ece": overall_fg_ece,
         "fg_mce": overall_fg_mce,
+        "fullrange_fg_ece": full_fg_ece,
+        "fullrange_fg_mce": full_fg_mce,
         "sample_results_post": sample_results_post,
         "sample_results_raw": sample_results_raw,
     }

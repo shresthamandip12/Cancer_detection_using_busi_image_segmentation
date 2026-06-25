@@ -1,0 +1,56 @@
+# Dataset
+assets/
+
+# Trained models, checkpoints, and their calibration metadata
+saved_models/
+saved_models_sota/
+**/saved_models/
+**/saved_models_sota/
+checkpoints/
+**/checkpoints/
+
+*.pth
+*.pt
+*.ckpt
+*.h5
+*.hdf5
+*.keras
+*.onnx
+*.safetensors
+*.pb
+*.tflite
+
+# Downloaded model archives
+*.zip
+
+# Python cache and test artifacts
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.ipynb_checkpoints/
+
+# Virtual environments
+venv/
+.venv/
+env/
+
+# Generated experiment results
+**/results*/
+**/result_*/
+
+# Training logs
+logs/
+runs/
+wandb/
+tensorboard/
+*.log
+
+# Operating system and IDE files
+.DS_Store
+.vscode/
+.idea/
+
+# Separately cloned external repositories
+src/external/
