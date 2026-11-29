@@ -1,0 +1,12 @@
+python main.py \
+  --models cnn_plain_dice cnn_uniform_dice cnn_custom_dice \
+  --seeds 42 52 62 72 82 \
+  --split-file fixed_split_indices.npz \
+  --epochs 150 \
+  --patience 12 \
+  --batch-size 4 \
+  --out results_independent \
+  --train \
+  --eval \
+  --save-prediction-masks \
+  --spatial-calibration
